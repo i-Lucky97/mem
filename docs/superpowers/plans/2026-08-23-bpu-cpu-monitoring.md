@@ -101,7 +101,7 @@ Write `tests/.gitignore` with:
 Run:
 
 ```powershell
-gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
 ```
 
 Expected: compile failure naming missing `bpu_lifecycle.h`.
@@ -176,7 +176,7 @@ Start and done handlers look up `job_id` before applying any current-task filter
 Run:
 
 ```powershell
-gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
 .\tests\bpu_lifecycle_test.exe
 ```
 
@@ -185,7 +185,7 @@ Expected: pass. Mutating the helper to subtract without checking timestamp order
 - [ ] **Step 5: Commit the kernel contract**
 
 ```powershell
-git add -- data.h bpu_lifecycle.h bpu.bpf.c tests/bpu_lifecycle_test.c tests/.gitignore
+git add -- data.h bpu_lifecycle.h bpu.bpf.c tests/bpu_lifecycle_test.c tests/host_stubs/linux/types.h tests/.gitignore
 git commit -m "feat: capture BPU task lifecycle events"
 ```
 
@@ -341,7 +341,7 @@ Run:
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\compile_stage1.ps1
 powershell -ExecutionPolicy Bypass -File tests\main_stage1_test.ps1
-gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
 .\tests\bpu_lifecycle_test.exe
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_sysfs_test.c bpu_sysfs.c -o tests\bpu_sysfs_test.exe
 .\tests\bpu_sysfs_test.exe tests\fixtures\bpu_sysfs

@@ -105,4 +105,88 @@ struct mem_leak_event {
 
 //**************************************************************************************// */
 
+#define BPU_MAX_CORES 8
+#define BPU_CORE_UNKNOWN 0xffffffffU
+
+enum bpu_event_type {
+    BPU_EVENT_SUBMIT = 1,
+    BPU_EVENT_START = 2,
+    BPU_EVENT_DONE = 3,
+};
+
+enum bpu_valid_bits {
+    BPU_VALID_JOB_ID = 1U << 0,
+    BPU_VALID_QUEUE_WAIT = 1U << 1,
+    BPU_VALID_RUNTIME = 1U << 2,
+    BPU_VALID_TOTAL = 1U << 3,
+    BPU_VALID_CORE = 1U << 4,
+    BPU_VALID_PRIORITY = 1U << 5,
+    BPU_VALID_FALLBACK_JOB_ID = 1U << 6,
+};
+
+enum bpu_sysfs_valid_bits {
+    BPU_SYSFS_VALID_RATIO = 1U << 0,
+    BPU_SYSFS_VALID_QUEUE = 1U << 1,
+    BPU_SYSFS_VALID_FREQ = 1U << 2,
+};
+
+struct bpu_event {
+    __u64 timestamp_ns;
+    __u64 submit_ns;
+    __u64 start_ns;
+    __u64 done_ns;
+    __u64 queue_wait_ns;
+    __u64 runtime_ns;
+    __u64 total_ns;
+    __u64 job_id;
+    __u32 tgid;
+    __u32 tid;
+    __u32 event_type;
+    __u32 cpu;
+    __u32 bpu_core;
+    __u32 priority;
+    __u32 valid_mask;
+    char comm[TASK_COMM_LEN];
+};
+
+struct bpu_stat {
+    __u64 submitted;
+    __u64 started;
+    __u64 completed;
+    __u64 total_queue_wait_ns;
+    __u64 max_queue_wait_ns;
+    __u64 last_queue_wait_ns;
+    __u64 total_runtime_ns;
+    __u64 max_runtime_ns;
+    __u64 last_runtime_ns;
+    __u64 total_bpu_ns;
+    __u64 max_bpu_ns;
+    __u64 last_bpu_ns;
+    __u64 last_event_ts;
+    __u64 last_job_id;
+    __u32 last_cpu;
+    __u32 last_bpu_core;
+    char comm[TASK_COMM_LEN];
+};
+
+struct bpu_quality {
+    __u64 ringbuf_drops;
+    __u64 map_update_failures;
+    __u64 orphan_starts;
+    __u64 orphan_completions;
+    __u64 fallback_job_keys;
+    __u64 inflight_count;
+};
+
+struct bpu_sysfs_core_stat {
+    __u64 sample_ts_ns;
+    __u64 ratio;
+    __u64 queue;
+    __u64 cur_freq;
+    __u32 core_id;
+    __u32 valid_mask;
+};
+
+//**************************************************************************************// */
+
 #endif // __DATA_H__
