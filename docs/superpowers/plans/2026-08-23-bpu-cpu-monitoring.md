@@ -6,7 +6,7 @@
 
 **Architecture:** Keep BPU event capture, CPU scheduling capture, userspace correlation, and statistics in separate modules connected by typed callbacks. Preserve the existing CPU, memory, and flamegraph flows in `main.c`; all new behavior is opt-in and degrades independently when J6M probes or sysfs nodes are unavailable.
 
-**Tech Stack:** C11, eBPF, libbpf, Linux kprobes and scheduler tracepoints, sysfs, Python 3 standard-library contract tests, host-side C unit tests, Git branches.
+**Tech Stack:** C11, eBPF, libbpf, Linux kprobes and scheduler tracepoints, sysfs, host-side C behavior tests, GCC syntax-contract builds with test headers, Git branches.
 
 **Spec:** `docs/superpowers/specs/2026-08-23-bpu-cpu-monitoring-design.md`
 
@@ -66,53 +66,26 @@ git add -- basic.h data.h main.c mem.bpf.c mem_trace_loader.c mem_trace_loader.h
 git commit -m "chore: import original monitor sources"
 ```
 
-### Task 2: Define the First-Stage BPU Contract with a Failing Test
+### Task 2: Define BPU Duration Behavior with a Failing Test
 
 **Files:**
-- Create: `tests/bpu_contract_check.py`
+- Create: `tests/bpu_lifecycle_test.c`
 - Create: `tests/.gitignore`
 
 **Interfaces:**
-- Consumes: the branch requirements from the design specification.
-- Produces: an executable contract for shared structs, BPF maps/programs, loader APIs, environment overrides, and additive `main.c` integration.
+- Consumes: hand-derived timestamp pairs.
+- Produces: an executable contract for `int bpu_duration_ns(__u64 begin, __u64 end, __u64 *duration)`.
 
-- [ ] **Step 1: Write the failing contract test**
+- [ ] **Step 1: Write the failing behavior test**
 
-The Python standard-library script must read repository files and assert these exact contracts:
+The test names the defect it catches: reversed timestamps must not become a large unsigned duration. It includes the wished-for production header and asserts literal results:
 
-```python
-required_files = (
-    "bpu.bpf.c",
-    "bpu_sysfs.c",
-    "bpu_sysfs.h",
-    "bpu_trace_loader.c",
-    "bpu_trace_loader.h",
-    "docs/BPU_MONITORING.md",
-)
-
-bpf_symbols = (
-    "monitored_pids",
-    "bpu_inflight",
-    "bpu_stats",
-    "bpu_quality",
-    "bpu_events",
-    "trace_bpu_submit",
-    "trace_bpu_start",
-    "trace_bpu_done",
-    "PT_REGS_PARM1",
-)
-
-loader_symbols = (
-    "BPU_SUBMIT_SYMBOL",
-    "BPU_START_SYMBOL",
-    "BPU_DONE_SYMBOL",
-    "bpf_program__attach_kprobe",
-    "bpu_trace_collector_read_sysfs",
-    "bpu_trace_collector_get_quality",
-)
+```c
+__u64 value = 99;
+assert(bpu_duration_ns(100, 150, &value) == 1 && value == 50);
+assert(bpu_duration_ns(100, 100, &value) == 1 && value == 0);
+assert(bpu_duration_ns(150, 100, &value) == 0 && value == 0);
 ```
-
-It must also assert that `main.c` contains option `B`, initialization, recursive PID registration, polling, periodic output, and destroy calls while retaining all original collector calls.
 
 - [ ] **Step 2: Ignore host test binaries**
 
@@ -123,22 +96,23 @@ Write `tests/.gitignore` with:
 *.out
 ```
 
-- [ ] **Step 3: Run the test and confirm the red state**
+- [ ] **Step 3: Compile and confirm the red state**
 
 Run:
 
 ```powershell
-python tests\bpu_contract_check.py
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
 ```
 
-Expected: failure naming missing `bpu.bpf.c`.
+Expected: compile failure naming missing `bpu_lifecycle.h`.
 
 ### Task 3: Implement Shared BPU Data and Kernel Event Capture
 
 **Files:**
 - Modify: `data.h`
+- Create: `bpu_lifecycle.h`
 - Create: `bpu.bpf.c`
-- Test: `tests/bpu_contract_check.py`
+- Test: `tests/bpu_lifecycle_test.c`
 
 **Interfaces:**
 - Consumes: `TASK_COMM_LEN` and Linux integer types from `data.h`.
@@ -169,6 +143,8 @@ enum bpu_valid_bits {
 
 `struct bpu_event` must carry `timestamp_ns`, `submit_ns`, `start_ns`, `done_ns`, three derived durations, `job_id`, source `tgid/tid`, event type, CPU, BPU core, priority, validity bits, and command name. `struct bpu_quality` must carry ring-buffer drops, map-update failures, orphan starts, orphan completions, fallback job keys, and current inflight count.
 
+Create `bpu_lifecycle.h` with a verifier-safe `static __always_inline` implementation of `bpu_duration_ns`. It sets the output to zero first, returns false for a null output or reversed timestamps, and otherwise returns true with `end - begin`. Both `bpu.bpf.c` and the host behavior test include this same production helper.
+
 - [ ] **Step 2: Implement BPF maps and source filtering**
 
 Create maps with these exact key contracts:
@@ -195,20 +171,21 @@ total_ns = done_ns >= submit_ns ? done_ns - submit_ns : 0;
 
 Start and done handlers look up `job_id` before applying any current-task filter. Missing state increments the corresponding orphan counter and emits no fabricated duration. Ring-buffer reservation failure increments `ringbuf_drops`; successful done removes the inflight entry and decrements the gauge.
 
-- [ ] **Step 4: Run the contract test**
+- [ ] **Step 4: Run the lifecycle behavior test**
 
 Run:
 
 ```powershell
-python tests\bpu_contract_check.py
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
+.\tests\bpu_lifecycle_test.exe
 ```
 
-Expected: still fails because loader/sysfs/docs/main integration do not exist; all BPF and shared-data assertions pass.
+Expected: pass. Mutating the helper to subtract without checking timestamp order must make the reversed-timestamp assertion fail.
 
 - [ ] **Step 5: Commit the kernel contract**
 
 ```powershell
-git add -- data.h bpu.bpf.c tests/bpu_contract_check.py tests/.gitignore
+git add -- data.h bpu_lifecycle.h bpu.bpf.c tests/bpu_lifecycle_test.c tests/.gitignore
 git commit -m "feat: capture BPU task lifecycle events"
 ```
 
@@ -256,17 +233,16 @@ Expected: compile failure because `bpu_sysfs.c` and its API do not exist.
 
 `bpu_parse_u64_text` rejects an empty string, a negative sign, overflow, and trailing non-whitespace. `bpu_sysfs_read_core` tests each node independently, sets `sample_ts_ns` and `core_id`, and returns success when at least one validity bit is set. Discover `cur_freq` by scanning the `devfreq` directory for a `devfreq*` child; do not use a numeric-zero sentinel.
 
-- [ ] **Step 4: Run the unit test and contract test**
+- [ ] **Step 4: Run the unit test**
 
 Run:
 
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_sysfs_test.c bpu_sysfs.c -o tests\bpu_sysfs_test.exe
 .\tests\bpu_sysfs_test.exe tests\fixtures\bpu_sysfs
-python tests\bpu_contract_check.py
 ```
 
-Expected: sysfs unit test passes; the contract test fails only on loader/docs/main assertions.
+Expected: pass. Mutating the reader to treat zero as missing must fail the core-one validity assertion.
 
 - [ ] **Step 5: Commit sysfs sampling**
 
@@ -280,6 +256,14 @@ git commit -m "feat: sample BPU core sysfs metrics"
 **Files:**
 - Create: `bpu_trace_loader.h`
 - Create: `bpu_trace_loader.c`
+- Create: `tests/compile_stage1.ps1`
+- Create: `tests/main_stage1_test.ps1`
+- Create: `tests/host_stubs/libbpf.h`
+- Create: `tests/host_stubs/bpf.h`
+- Create: `tests/host_stubs/sched_trace_loader.h`
+- Create: `tests/host_stubs/flamegraph_loader.h`
+- Create: `tests/host_stubs/sys/wait.h`
+- Create: `tests/host_stubs/runtime_stubs.c`
 - Modify: `main.c`
 - Create: `docs/BPU_MONITORING.md`
 - Modify: `mem_trace_loader.h` to declare the already-existing recursive PID registration function used by the original `main.c`.
@@ -302,15 +286,28 @@ int bpu_trace_collector_dump_sysfs(struct bpu_trace_collector *, __u64);
 void bpu_trace_collector_destroy(struct bpu_trace_collector *);
 ```
 
-- [ ] **Step 1: Implement explicit kprobe attachment**
+- [ ] **Step 1: Write and run a failing compile contract**
+
+Create minimal host headers that declare only the external libbpf and missing original collector types/functions used by production sources. `tests/compile_stage1.ps1` runs:
+
+```powershell
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. -fsyntax-only bpu_trace_loader.c
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. -fsyntax-only main.c
+```
+
+`tests/main_stage1_test.ps1` builds the real `main.c` with boundary stubs, runs it with `-B -p 1 -i 1`, and requires observable stub markers for BPU init, recursive PID registration, poll, interval dump, and destroy. The memory-poll stub waits through one interval and raises `SIGINT` on its second call so the real main loop exits normally.
+
+Run both scripts and confirm the compile contract fails because the new loader files/API do not exist and the integration test lacks the required BPU lifecycle markers. These tests catch incompatible signatures and missing orchestration behavior without matching source text.
+
+- [ ] **Step 2: Implement explicit kprobe attachment**
 
 Find programs by `trace_bpu_submit`, `trace_bpu_start`, and `trace_bpu_done`; attach each with `bpf_program__attach_kprobe`. Try an environment override first, then the default symbols `bpu_fc_submit`, `bpu_fc_start`, and `bpu_fc_done`. Save the actual attached symbol and attachment bit. If no event probe attaches, retain sysfs capability and print one coverage warning.
 
-- [ ] **Step 2: Implement collector lifecycle and PID registration**
+- [ ] **Step 3: Implement collector lifecycle and PID registration**
 
 Open/load `bpu.bpf.o`, resolve all required maps, create the ring buffer, recursively register `/proc/<tgid>/task` entries, expose quality lookup, and release each link/ring/object exactly once. Event callbacks receive the caller-supplied context.
 
-- [ ] **Step 3: Add BPU integration to `main.c`**
+- [ ] **Step 4: Add BPU integration to `main.c`**
 
 Add only these behaviors to the original flow:
 
@@ -333,16 +330,19 @@ int mem_trace_collector_add_pid_recursive(struct mem_trace_collector *collector,
                                           __u32 pid);
 ```
 
-- [ ] **Step 4: Write the detailed first-stage document**
+- [ ] **Step 5: Write the detailed first-stage document**
 
 `docs/BPU_MONITORING.md` must explain architecture, every event field, every sysfs validity bit, symbol override examples, build prerequisites, CLI usage, output examples, degradation behavior, data quality counters, and J6M board verification commands.
 
-- [ ] **Step 5: Run first-stage verification**
+- [ ] **Step 6: Run first-stage verification**
 
 Run:
 
 ```powershell
-python tests\bpu_contract_check.py
+powershell -ExecutionPolicy Bypass -File tests\compile_stage1.ps1
+powershell -ExecutionPolicy Bypass -File tests\main_stage1_test.ps1
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_lifecycle_test.c -o tests\bpu_lifecycle_test.exe
+.\tests\bpu_lifecycle_test.exe
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_sysfs_test.c bpu_sysfs.c -o tests\bpu_sysfs_test.exe
 .\tests\bpu_sysfs_test.exe tests\fixtures\bpu_sysfs
 git diff --check
@@ -350,10 +350,10 @@ git diff --check
 
 Expected: all commands pass. Also compare `main.c` with `D:\codetest\main.c` and manually confirm every deletion line is either an indentation-only correction required to place added calls inside the original loop or absent.
 
-- [ ] **Step 6: Commit and audit the `bpu` branch**
+- [ ] **Step 7: Commit and audit the `bpu` branch**
 
 ```powershell
-git add -- bpu_trace_loader.c bpu_trace_loader.h main.c mem_trace_loader.h docs/BPU_MONITORING.md tests/bpu_contract_check.py
+git add -- bpu_trace_loader.c bpu_trace_loader.h main.c mem_trace_loader.h docs/BPU_MONITORING.md tests/compile_stage1.ps1 tests/main_stage1_test.ps1 tests/host_stubs
 git commit -m "feat: add first-stage BPU monitoring"
 git status --short
 ```
@@ -364,12 +364,14 @@ Expected: no untracked stage-one source or documentation files.
 
 **Files:**
 - Create branch: `cpu_bpu` from `bpu`
-- Create: `tests/cpu_bpu_contract_check.py`
+- Create: `tests/compile_stage2.ps1`
+- Create: `tests/main_stage2_test.ps1`
+- Modify: `tests/host_stubs/runtime_stubs.c`
 - Create: `tests/cpu_bpu_correlator_test.c`
 
 **Interfaces:**
 - Consumes: `struct bpu_event` callback stream from stage one.
-- Produces: failing contracts for scheduler capture, fixed-memory correlation, timeline callbacks, `-X`, and detailed documentation.
+- Produces: failing compile and behavior contracts for scheduler capture, fixed-memory correlation, timeline callbacks, and `-X` integration.
 
 - [ ] **Step 1: Create the branch**
 
@@ -377,30 +379,17 @@ Expected: no untracked stage-one source or documentation files.
 git switch -c cpu_bpu
 ```
 
-- [ ] **Step 2: Write the static contract test**
+- [ ] **Step 2: Write the failing stage-two compile contract**
 
-Require these files and symbols:
+Build on the stage-one host stubs. `tests/compile_stage2.ps1` first invokes stage one, then syntax-checks the new scheduler loader and `main.c` against the wished-for public interfaces:
 
-```python
-required_files = (
-    "cpu_bpu.bpf.c",
-    "cpu_bpu_correlator.c",
-    "cpu_bpu_correlator.h",
-    "cpu_bpu_trace_loader.c",
-    "cpu_bpu_trace_loader.h",
-    "docs/CPU_BPU_LINKAGE.md",
-)
-
-required_bpf = (
-    "trace_sched_wakeup",
-    "trace_sched_switch",
-    "monitored_threads",
-    "cpu_thread_states",
-    "cpu_sched_events",
-)
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\compile_stage1.ps1
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. -fsyntax-only cpu_bpu_trace_loader.c
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -Itests\host_stubs -I. -fsyntax-only main.c
 ```
 
-Require `main.c` to retain `-B` and add `-X`, initialize both collectors independently, forward BPU callbacks to the correlator, poll scheduler events, flush records, and destroy in reverse order.
+The compile must fail before production files exist. Later it catches incompatible callback signatures, incomplete collector types, and lifecycle calls made with the wrong arguments. Extend the boundary stubs and add `tests/main_stage2_test.ps1`; running the real main with `-X -p 1 -i 1` must eventually emit stub markers for scheduler init, recursive registration, polling, BPU-event forwarding into correlation, flush, and reverse-order destruction.
 
 - [ ] **Step 3: Write the correlation unit test**
 
@@ -419,7 +408,8 @@ Assert the finalized job-7 record reports scheduling delay `200`, CPU run-before
 Run:
 
 ```powershell
-python tests\cpu_bpu_contract_check.py
+powershell -ExecutionPolicy Bypass -File tests\compile_stage2.ps1
+powershell -ExecutionPolicy Bypass -File tests\main_stage2_test.ps1
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\cpu_bpu_correlator_test.c cpu_bpu_correlator.c -o tests\cpu_bpu_correlator_test.exe
 ```
 
@@ -432,7 +422,7 @@ Expected: missing-file and compile failures.
 - Create: `cpu_bpu.bpf.c`
 - Create: `cpu_bpu_trace_loader.h`
 - Create: `cpu_bpu_trace_loader.c`
-- Test: `tests/cpu_bpu_contract_check.py`
+- Test: `tests/compile_stage2.ps1`
 
 **Interfaces:**
 - Consumes: monitored `{tid -> tgid}` registrations from userspace.
@@ -461,16 +451,16 @@ void cpu_bpu_trace_collector_destroy(struct cpu_bpu_trace_collector *);
 
 Use the same `/proc/<tgid>/task` registration rule as BPU stage one and attach tracepoints via `bpf_program__attach`.
 
-- [ ] **Step 4: Run the static test**
+- [ ] **Step 4: Run the compile contract**
 
-Run `python tests\cpu_bpu_contract_check.py`.
+Run `powershell -ExecutionPolicy Bypass -File tests\compile_stage2.ps1`.
 
-Expected: scheduler capture assertions pass; correlator/main/docs assertions remain red.
+Expected: scheduler loader syntax passes; `main.c` remains red until Task 8 adds the declared integration.
 
 - [ ] **Step 5: Commit scheduler capture**
 
 ```powershell
-git add -- data.h cpu_bpu.bpf.c cpu_bpu_trace_loader.c cpu_bpu_trace_loader.h tests/cpu_bpu_contract_check.py
+git add -- data.h cpu_bpu.bpf.c cpu_bpu_trace_loader.c cpu_bpu_trace_loader.h tests/compile_stage2.ps1
 git commit -m "feat: capture CPU scheduling for BPU tasks"
 ```
 
@@ -532,8 +522,8 @@ Document the full event sequence, job and TID keys, every raw and derived field,
 Run:
 
 ```powershell
-python tests\bpu_contract_check.py
-python tests\cpu_bpu_contract_check.py
+powershell -ExecutionPolicy Bypass -File tests\compile_stage2.ps1
+powershell -ExecutionPolicy Bypass -File tests\main_stage2_test.ps1
 .\tests\bpu_sysfs_test.exe tests\fixtures\bpu_sysfs
 .\tests\cpu_bpu_correlator_test.exe
 git diff --check
@@ -542,7 +532,7 @@ git diff --check
 Then commit:
 
 ```powershell
-git add -- cpu_bpu_correlator.c cpu_bpu_correlator.h main.c docs/CPU_BPU_LINKAGE.md tests/cpu_bpu_correlator_test.c
+git add -- cpu_bpu_correlator.c cpu_bpu_correlator.h main.c docs/CPU_BPU_LINKAGE.md tests/cpu_bpu_correlator_test.c tests/main_stage2_test.ps1 tests/host_stubs/runtime_stubs.c
 git commit -m "feat: correlate CPU and BPU timelines"
 ```
 
@@ -551,11 +541,14 @@ git commit -m "feat: correlate CPU and BPU timelines"
 **Files:**
 - Create branch: `cpu_bpu_stats` from `cpu_bpu`
 - Create: `tests/stats_window_test.c`
-- Create: `tests/cpu_bpu_stats_contract_check.py`
+- Create: `tests/cpu_bpu_stats_test.c`
+- Create: `tests/compile_stage3.ps1`
+- Create: `tests/main_stage3_test.ps1`
+- Modify: `tests/host_stubs/runtime_stubs.c`
 
 **Interfaces:**
 - Consumes: valid timeline records and valid BPU sysfs samples.
-- Produces: failing contracts for bounded histograms, window reset, total accumulation, `-S`, and final summaries.
+- Produces: failing behavior and compile contracts for bounded histograms, window reset, total accumulation, `-S`, and final summaries.
 
 - [ ] **Step 1: Create the branch**
 
@@ -567,9 +560,11 @@ git switch -c cpu_bpu_stats
 
 Add samples `1`, `2`, `4`, `8` and one invalid sample. Assert `count=4`, `invalid_count=1`, `sum=15`, `min=1`, `max=8`, `last=8`, `avg=3`, and monotonic `p50 <= p90 <= p95 <= p99`. Reset the window and assert all counters are zero while a separate total series remains unchanged.
 
-- [ ] **Step 3: Write the integration contract test**
+- [ ] **Step 3: Write the statistics output behavior test**
 
-Require `stats_window.c/.h`, `cpu_bpu_stats.c/.h`, `docs/CPU_BPU_STATISTICS.md`, option `-S`, window dump in the interval block, and total dump before collector destruction. Reject diagnosis words in emitted statistic labels.
+Feed one complete literal timeline and one literal sysfs sample to the wished-for `cpu_bpu_stats` API, dump window and total data to a temporary stream, and assert exact `scope=window`, `scope=total`, metric names, counts, averages, and `quantile_method=histogram_upper_bound`. Assert emitted labels contain only measurement names and none of the diagnosis labels excluded by the design.
+
+Create `tests/compile_stage3.ps1` to invoke stage two and syntax-check `cpu_bpu_stats.c` plus the real `main.c`. Extend the boundary stubs and create `tests/main_stage3_test.ps1`; running the real main with `-S -p 1 -i 1` must produce window and total stub markers before reverse-order destruction.
 
 - [ ] **Step 4: Run tests and confirm the red state**
 
@@ -577,7 +572,9 @@ Run:
 
 ```powershell
 gcc -std=c11 -Wall -Wextra -Werror -I. tests\stats_window_test.c stats_window.c -o tests\stats_window_test.exe
-python tests\cpu_bpu_stats_contract_check.py
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\cpu_bpu_stats_test.c cpu_bpu_stats.c stats_window.c -o tests\cpu_bpu_stats_test.exe
+powershell -ExecutionPolicy Bypass -File tests\compile_stage3.ps1
+powershell -ExecutionPolicy Bypass -File tests\main_stage3_test.ps1
 ```
 
 Expected: missing-file failures.
@@ -623,10 +620,21 @@ Maintain separate window and total series for scheduling delay, CPU run-before-s
 
 Emit one `key=value` line per metric with scope, window ID, timestamps, count, invalid count, sum, min, max, average, last, p50, p90, p95, p99, and `quantile_method=histogram_upper_bound`. Sysfs lines omit percentiles only if the document states that choice; otherwise use the same series format. Labels describe metric names only and contain no diagnosis.
 
-- [ ] **Step 5: Commit the statistics modules**
+- [ ] **Step 5: Run the statistics output behavior test**
+
+Run:
 
 ```powershell
-git add -- stats_window.c stats_window.h cpu_bpu_stats.c cpu_bpu_stats.h tests/stats_window_test.c
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\cpu_bpu_stats_test.c cpu_bpu_stats.c stats_window.c -o tests\cpu_bpu_stats_test.exe
+.\tests\cpu_bpu_stats_test.exe
+```
+
+Expected: pass with literal window/total counts and no diagnosis labels.
+
+- [ ] **Step 6: Commit the statistics modules**
+
+```powershell
+git add -- stats_window.c stats_window.h cpu_bpu_stats.c cpu_bpu_stats.h tests/stats_window_test.c tests/cpu_bpu_stats_test.c
 git commit -m "feat: aggregate CPU BPU monitoring data"
 ```
 
@@ -636,7 +644,8 @@ git commit -m "feat: aggregate CPU BPU monitoring data"
 - Modify: `main.c`
 - Modify: `bpu_trace_loader.c`
 - Create: `docs/CPU_BPU_STATISTICS.md`
-- Test: `tests/cpu_bpu_stats_contract_check.py`
+- Test: `tests/cpu_bpu_stats_test.c`
+- Test: `tests/main_stage3_test.ps1`
 
 **Interfaces:**
 - Consumes: finalized timelines from the correlator and arrays returned by `bpu_trace_collector_read_sysfs`.
@@ -659,15 +668,16 @@ Explain every metric formula, units, valid/invalid sample rules, histogram appro
 Run:
 
 ```powershell
-python tests\bpu_contract_check.py
-python tests\cpu_bpu_contract_check.py
-python tests\cpu_bpu_stats_contract_check.py
+powershell -ExecutionPolicy Bypass -File tests\compile_stage3.ps1
+powershell -ExecutionPolicy Bypass -File tests\main_stage3_test.ps1
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\bpu_sysfs_test.c bpu_sysfs.c -o tests\bpu_sysfs_test.exe
 .\tests\bpu_sysfs_test.exe tests\fixtures\bpu_sysfs
 gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\cpu_bpu_correlator_test.c cpu_bpu_correlator.c -o tests\cpu_bpu_correlator_test.exe
 .\tests\cpu_bpu_correlator_test.exe
 gcc -std=c11 -Wall -Wextra -Werror -I. tests\stats_window_test.c stats_window.c -o tests\stats_window_test.exe
 .\tests\stats_window_test.exe
+gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable -I. tests\cpu_bpu_stats_test.c cpu_bpu_stats.c stats_window.c -o tests\cpu_bpu_stats_test.exe
+.\tests\cpu_bpu_stats_test.exe
 git diff --check
 ```
 
@@ -680,7 +690,7 @@ Attempt syntax/build commands only when the host has the required Linux headers 
 - [ ] **Step 6: Commit and audit all branches**
 
 ```powershell
-git add -- main.c bpu_trace_loader.c docs/CPU_BPU_STATISTICS.md tests/cpu_bpu_stats_contract_check.py
+git add -- main.c bpu_trace_loader.c docs/CPU_BPU_STATISTICS.md tests/compile_stage3.ps1 tests/main_stage3_test.ps1 tests/host_stubs/runtime_stubs.c
 git commit -m "feat: report CPU BPU window statistics"
 git status --short
 git log --oneline --decorate --graph --all
