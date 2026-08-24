@@ -39,6 +39,8 @@ int mem_trace_collector_init(struct mem_trace_collector *collector,
 
 /* 添加/移除监控的目标 PID */
 int mem_trace_collector_add_pid(struct mem_trace_collector *collector, __u32 pid);
+int mem_trace_collector_add_pid_recursive(struct mem_trace_collector *collector,
+                                          __u32 pid);
 int mem_trace_collector_del_pid(struct mem_trace_collector *collector, __u32 pid);
 
 /* 阶段二：按需挂载/卸载 Uprobe (malloc/free 探针) */
