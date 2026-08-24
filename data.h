@@ -187,6 +187,118 @@ struct bpu_sysfs_core_stat {
     __u32 valid_mask;
 };
 
+enum cpu_sched_event_type {
+    CPU_SCHED_WAKEUP = 1,
+    CPU_SCHED_SWITCH_IN = 2,
+    CPU_SCHED_SWITCH_OUT = 3,
+};
+
+enum cpu_sched_valid_bits {
+    CPU_SCHED_VALID_ENQUEUE = 1U << 0,
+    CPU_SCHED_VALID_DELAY = 1U << 1,
+    CPU_SCHED_VALID_RUNTIME = 1U << 2,
+    CPU_SCHED_VALID_PREVIOUS_CPU = 1U << 3,
+};
+
+struct cpu_sched_event {
+    __u64 timestamp_ns;
+    __u64 enqueue_ns;
+    __u64 run_start_ns;
+    __u64 sched_delay_ns;
+    __u64 runtime_ns;
+    __u32 tgid;
+    __u32 tid;
+    __u32 event_type;
+    __u32 cpu;
+    __u32 previous_cpu;
+    __u32 valid_mask;
+    char comm[TASK_COMM_LEN];
+};
+
+struct cpu_sched_quality {
+    __u64 ringbuf_drops;
+    __u64 map_update_failures;
+    __u64 missing_wakeups;
+    __u64 missing_run_starts;
+};
+
+enum cpu_bpu_timeline_valid_bits {
+    CPU_BPU_VALID_CPU_WAKEUP = 1U << 0,
+    CPU_BPU_VALID_CPU_RUN = 1U << 1,
+    CPU_BPU_VALID_BPU_SUBMIT = 1U << 2,
+    CPU_BPU_VALID_BPU_START = 1U << 3,
+    CPU_BPU_VALID_BPU_DONE = 1U << 4,
+    CPU_BPU_VALID_CALLBACK_WAKEUP = 1U << 5,
+    CPU_BPU_VALID_CALLBACK_RUN = 1U << 6,
+    CPU_BPU_VALID_NEXT_SUBMIT = 1U << 7,
+    CPU_BPU_VALID_CPU_SCHED_DELAY = 1U << 8,
+    CPU_BPU_VALID_CPU_RUN_BEFORE_SUBMIT = 1U << 9,
+    CPU_BPU_VALID_BPU_WAIT = 1U << 10,
+    CPU_BPU_VALID_BPU_RUN = 1U << 11,
+    CPU_BPU_VALID_BPU_TOTAL = 1U << 12,
+    CPU_BPU_VALID_DONE_TO_CALLBACK_RUN = 1U << 13,
+    CPU_BPU_VALID_DONE_TO_NEXT_SUBMIT = 1U << 14,
+    CPU_BPU_VALID_SUBMIT_GAP = 1U << 15,
+    CPU_BPU_VALID_SUBMIT_CPU = 1U << 16,
+    CPU_BPU_VALID_CALLBACK_CPU = 1U << 17,
+    CPU_BPU_VALID_BPU_CORE = 1U << 18,
+    CPU_BPU_VALID_CPU_MIGRATIONS = 1U << 19,
+};
+
+enum cpu_bpu_timeline_quality_bits {
+    CPU_BPU_QUALITY_FALLBACK_JOB_ID = 1U << 0,
+    CPU_BPU_QUALITY_AMBIGUOUS_CALLBACK = 1U << 1,
+    CPU_BPU_QUALITY_STALE_FLUSH = 1U << 2,
+    CPU_BPU_QUALITY_FORCED_FLUSH = 1U << 3,
+    CPU_BPU_QUALITY_CAPACITY_EVICTION = 1U << 4,
+    CPU_BPU_QUALITY_CALLBACK_BY_SOURCE_TID = 1U << 5,
+};
+
+struct cpu_bpu_timeline {
+    __u64 timeline_id;
+    __u64 window_id;
+    __u64 job_id;
+    __u64 cpu_wakeup_ts;
+    __u64 cpu_run_ts;
+    __u64 bpu_submit_ts;
+    __u64 bpu_start_ts;
+    __u64 bpu_done_ts;
+    __u64 callback_wakeup_ts;
+    __u64 callback_run_ts;
+    __u64 next_submit_ts;
+    __u64 cpu_sched_delay_ns;
+    __u64 cpu_run_before_submit_ns;
+    __u64 bpu_wait_ns;
+    __u64 bpu_run_ns;
+    __u64 bpu_total_ns;
+    __u64 done_to_callback_run_ns;
+    __u64 done_to_next_submit_ns;
+    __u64 submit_gap_ns;
+    __u64 valid_mask;
+    __u32 tgid;
+    __u32 origin_tid;
+    __u32 submit_cpu;
+    __u32 callback_cpu;
+    __u32 bpu_core;
+    __u32 cpu_migrations;
+    __u32 quality_flags;
+    char comm[TASK_COMM_LEN];
+};
+
+struct cpu_bpu_correlation_quality {
+    __u64 cpu_events;
+    __u64 bpu_events;
+    __u64 timelines_emitted;
+    __u64 unmatched_bpu_events;
+    __u64 duplicate_job_ids;
+    __u64 ambiguous_callbacks;
+    __u64 reversed_timestamps;
+    __u64 thread_capacity_evictions;
+    __u64 job_capacity_evictions;
+    __u64 incomplete_job_drops;
+    __u64 stale_flushes;
+    __u64 forced_flushes;
+};
 //**************************************************************************************// */
 
 #endif // __DATA_H__

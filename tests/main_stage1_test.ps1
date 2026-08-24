@@ -7,7 +7,8 @@ try {
     & gcc -std=c11 -Wall -Wextra -Werror -Wno-unused-variable `
         -Wno-unused-but-set-variable `
         -Wno-unused-function `
-        -Itests/host_stubs -I. main.c tests/host_stubs/runtime_stubs.c `
+        -Itests/host_stubs -I. main.c cpu_bpu_correlator.c `
+        tests/host_stubs/runtime_stubs.c `
         -o $binary
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

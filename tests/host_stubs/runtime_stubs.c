@@ -9,11 +9,14 @@
 #endif
 
 #include "bpu_trace_loader.h"
+#include "cpu_bpu_trace_loader.h"
 #include "flamegraph_loader.h"
 #include "mem_trace_loader.h"
 #include "sched_trace_loader.h"
 
 static int mem_poll_count;
+static int bpu_poll_count;
+static int cpu_bpu_poll_count;
 
 static void wait_one_interval(void)
 {
@@ -187,9 +190,39 @@ int bpu_trace_collector_add_pid_recursive(
 int bpu_trace_collector_poll(struct bpu_trace_collector *collector,
                              int timeout_ms)
 {
-    (void)collector;
+    struct bpu_event event = {};
+
     (void)timeout_ms;
     puts("STUB_BPU_POLL");
+    bpu_poll_count++;
+    if (!collector->on_event)
+        return 0;
+
+    event.tgid = 1;
+    event.tid = 1;
+    event.cpu = 1;
+    event.bpu_core = 0;
+    event.valid_mask = BPU_VALID_JOB_ID;
+    memcpy(event.comm, "worker", 7);
+    if (bpu_poll_count == 1) {
+        event.job_id = 7;
+        event.event_type = BPU_EVENT_SUBMIT;
+        event.timestamp_ns = 1500;
+        collector->on_event(collector->event_ctx, &event);
+        event.event_type = BPU_EVENT_START;
+        event.timestamp_ns = 2000;
+        event.submit_ns = 1500;
+        collector->on_event(collector->event_ctx, &event);
+        event.event_type = BPU_EVENT_DONE;
+        event.timestamp_ns = 5000;
+        event.start_ns = 2000;
+        collector->on_event(collector->event_ctx, &event);
+    } else if (bpu_poll_count == 2) {
+        event.job_id = 8;
+        event.event_type = BPU_EVENT_SUBMIT;
+        event.timestamp_ns = 7000;
+        collector->on_event(collector->event_ctx, &event);
+    }
     return 0;
 }
 
@@ -223,4 +256,73 @@ void bpu_trace_collector_destroy(struct bpu_trace_collector *collector)
 {
     (void)collector;
     puts("STUB_BPU_DESTROY");
+}
+int cpu_bpu_trace_collector_init(
+    struct cpu_bpu_trace_collector *collector, const char *bpf_obj_path,
+    cpu_sched_event_callback event_cb, void *event_ctx)
+{
+    (void)bpf_obj_path;
+    memset(collector, 0, sizeof(*collector));
+    collector->on_event = event_cb;
+    collector->event_ctx = event_ctx;
+    collector->active = 1;
+    puts("STUB_CPU_BPU_INIT");
+    return 0;
+}
+
+int cpu_bpu_trace_collector_add_pid_recursive(
+    struct cpu_bpu_trace_collector *collector, __u32 pid)
+{
+    (void)collector;
+    printf("STUB_CPU_BPU_ADD_RECURSIVE tgid=%u\n", pid);
+    return 0;
+}
+
+int cpu_bpu_trace_collector_poll(
+    struct cpu_bpu_trace_collector *collector, int timeout_ms)
+{
+    struct cpu_sched_event event = {};
+
+    (void)timeout_ms;
+    puts("STUB_CPU_BPU_POLL");
+    cpu_bpu_poll_count++;
+    if (!collector->on_event)
+        return 0;
+
+    event.tgid = 1;
+    event.tid = 1;
+    event.cpu = 1;
+    memcpy(event.comm, "worker", 7);
+    if (cpu_bpu_poll_count == 1) {
+        event.event_type = CPU_SCHED_WAKEUP;
+        event.timestamp_ns = 1000;
+        collector->on_event(collector->event_ctx, &event);
+        event.event_type = CPU_SCHED_SWITCH_IN;
+        event.timestamp_ns = 1200;
+        collector->on_event(collector->event_ctx, &event);
+    } else if (cpu_bpu_poll_count == 2) {
+        event.event_type = CPU_SCHED_WAKEUP;
+        event.timestamp_ns = 5200;
+        collector->on_event(collector->event_ctx, &event);
+        event.event_type = CPU_SCHED_SWITCH_IN;
+        event.timestamp_ns = 5600;
+        collector->on_event(collector->event_ctx, &event);
+    }
+    return 0;
+}
+
+int cpu_bpu_trace_collector_get_quality(
+    struct cpu_bpu_trace_collector *collector,
+    struct cpu_sched_quality *quality)
+{
+    (void)collector;
+    memset(quality, 0, sizeof(*quality));
+    return 0;
+}
+
+void cpu_bpu_trace_collector_destroy(
+    struct cpu_bpu_trace_collector *collector)
+{
+    collector->active = 0;
+    puts("STUB_CPU_BPU_DESTROY");
 }

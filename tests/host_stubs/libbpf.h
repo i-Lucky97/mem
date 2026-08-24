@@ -22,6 +22,9 @@ int bpf_object__find_map_fd_by_name(const struct bpf_object *object,
 struct bpf_link *bpf_program__attach_kprobe(const struct bpf_program *program,
                                             bool retprobe,
                                             const char *function_name);
+struct bpf_link *bpf_program__attach_tracepoint(
+    const struct bpf_program *program, const char *tracepoint_category,
+    const char *tracepoint_name);
 void bpf_link__destroy(struct bpf_link *link);
 long libbpf_get_error(const void *pointer);
 

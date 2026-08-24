@@ -15,6 +15,8 @@
 #include "flamegraph_loader.h"
 #include "mem_trace_loader.h"
 #include "bpu_trace_loader.h"
+#include "cpu_bpu_trace_loader.h"
+#include "cpu_bpu_correlator.h"
 
 #define MEM_DIAGNOSE_DURATION_SEC   30   /* 动态诊断持续时间: 30 秒 */
 #define LIBC_PATH                   "/usr/lib/aarch64-linux-gnu/libc.so.6"
@@ -81,6 +83,8 @@ static void handle_mem_leak_event(struct mem_leak_event *event)
 
 struct bpu_app_context {
     int log_events;
+    int linkage_enabled;
+    struct cpu_bpu_correlator *correlator;
 };
 
 static const char *bpu_event_name(__u32 event_type)
@@ -98,7 +102,11 @@ static void handle_bpu_event(void *ctx, const struct bpu_event *event)
 {
     struct bpu_app_context *context = ctx;
 
-    if (!context || !context->log_events || !event)
+    if (!context || !event)
+        return;
+    if (context->linkage_enabled && context->correlator)
+        cpu_bpu_correlator_on_bpu(context->correlator, event);
+    if (!context->log_events)
         return;
 
     printf("[BPU_EVENT] event=%s ts_ns=%llu job=0x%llx tgid=%u tid=%u "
@@ -111,6 +119,87 @@ static void handle_bpu_event(void *ctx, const struct bpu_event *event)
            (unsigned long long)(event->queue_wait_ns / 1000),
            (unsigned long long)(event->runtime_ns / 1000),
            (unsigned long long)(event->total_ns / 1000));
+}
+
+static void handle_cpu_sched_event(void *ctx,
+                                   const struct cpu_sched_event *event)
+{
+    struct bpu_app_context *context = ctx;
+
+    if (!context || !context->linkage_enabled || !context->correlator)
+        return;
+    cpu_bpu_correlator_on_cpu(context->correlator, event);
+}
+
+static void handle_cpu_bpu_timeline(
+    void *ctx, const struct cpu_bpu_timeline *timeline)
+{
+    (void)ctx;
+    printf("[CPU_BPU_TIMELINE] id=%llu window=%llu job=0x%llx tgid=%u tid=%u "
+           "valid=0x%llx quality=0x%x wake_ns=%llu run_ns=%llu "
+           "submit_ns=%llu start_ns=%llu done_ns=%llu cb_wake_ns=%llu "
+           "cb_run_ns=%llu next_submit_ns=%llu sched_us=%llu "
+           "cpu_before_submit_us=%llu bpu_wait_us=%llu bpu_run_us=%llu "
+           "bpu_total_us=%llu done_to_cb_us=%llu done_to_next_us=%llu "
+           "submit_gap_us=%llu migrations=%u submit_cpu=%u cb_cpu=%u "
+           "bpu_core=%u comm=%s\n",
+           (unsigned long long)timeline->timeline_id,
+           (unsigned long long)timeline->window_id,
+           (unsigned long long)timeline->job_id,
+           timeline->tgid, timeline->origin_tid,
+           (unsigned long long)timeline->valid_mask,
+           timeline->quality_flags,
+           (unsigned long long)timeline->cpu_wakeup_ts,
+           (unsigned long long)timeline->cpu_run_ts,
+           (unsigned long long)timeline->bpu_submit_ts,
+           (unsigned long long)timeline->bpu_start_ts,
+           (unsigned long long)timeline->bpu_done_ts,
+           (unsigned long long)timeline->callback_wakeup_ts,
+           (unsigned long long)timeline->callback_run_ts,
+           (unsigned long long)timeline->next_submit_ts,
+           (unsigned long long)(timeline->cpu_sched_delay_ns / 1000),
+           (unsigned long long)(timeline->cpu_run_before_submit_ns / 1000),
+           (unsigned long long)(timeline->bpu_wait_ns / 1000),
+           (unsigned long long)(timeline->bpu_run_ns / 1000),
+           (unsigned long long)(timeline->bpu_total_ns / 1000),
+           (unsigned long long)(timeline->done_to_callback_run_ns / 1000),
+           (unsigned long long)(timeline->done_to_next_submit_ns / 1000),
+           (unsigned long long)(timeline->submit_gap_ns / 1000),
+           timeline->cpu_migrations, timeline->submit_cpu,
+           timeline->callback_cpu, timeline->bpu_core, timeline->comm);
+}
+
+static void dump_cpu_bpu_quality(
+    struct cpu_bpu_trace_collector *collector,
+    struct cpu_bpu_correlator *correlator)
+{
+    struct cpu_sched_quality scheduler = {};
+    struct cpu_bpu_correlation_quality correlation = {};
+
+    cpu_bpu_trace_collector_get_quality(collector, &scheduler);
+    cpu_bpu_correlator_get_quality(correlator, &correlation);
+    printf("[CPU_BPU_QUALITY] cpu_ringbuf_drops=%llu cpu_map_failures=%llu "
+           "missing_wakeups=%llu missing_run_starts=%llu cpu_events=%llu "
+           "bpu_events=%llu timelines=%llu unmatched_bpu=%llu "
+           "duplicate_jobs=%llu ambiguous_callbacks=%llu reversed_ts=%llu "
+           "thread_evictions=%llu job_evictions=%llu incomplete_drops=%llu "
+           "stale_flushes=%llu forced_flushes=%llu\n",
+           (unsigned long long)scheduler.ringbuf_drops,
+           (unsigned long long)scheduler.map_update_failures,
+           (unsigned long long)scheduler.missing_wakeups,
+           (unsigned long long)scheduler.missing_run_starts,
+           (unsigned long long)correlation.cpu_events,
+           (unsigned long long)correlation.bpu_events,
+           (unsigned long long)correlation.timelines_emitted,
+           (unsigned long long)correlation.unmatched_bpu_events,
+           (unsigned long long)correlation.duplicate_job_ids,
+           (unsigned long long)correlation.ambiguous_callbacks,
+           (unsigned long long)correlation.reversed_timestamps,
+           (unsigned long long)correlation.thread_capacity_evictions,
+           (unsigned long long)correlation.job_capacity_evictions,
+           (unsigned long long)correlation.incomplete_job_drops,
+           (unsigned long long)correlation.stale_flushes,
+           (unsigned long long)correlation.forced_flushes);
 }
 int main(int argc, char **argv)
 {
@@ -126,31 +215,37 @@ int main(int argc, char **argv)
     int enable_cpu_log = 0;
     int enable_mem_log = 0;
     int enable_bpu_log = 0;
+    int enable_cpu_bpu_log = 0;
     int bpu_enabled = 0;
+    int cpu_bpu_enabled = 0;
     int opt;
     struct cpu_collector collector;
     struct flamegraph_collector fg_collector;
     struct cpu_metrics *metrics = NULL;
     struct mem_trace_collector mem_collector;
     struct bpu_trace_collector bpu_collector;
+    struct cpu_bpu_trace_collector cpu_bpu_collector;
+    struct cpu_bpu_correlator *cpu_bpu_correlator = NULL;
     struct bpu_app_context bpu_context = {};
     size_t metric_count = 0;
+    __u64 cpu_bpu_window_id = 1;
     static time_t last_trigger_time = 0;
 
-while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
+while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMBX")) != -1) {
         switch (opt) {
             case 'd': asw_dir = optarg; break;
             case 't': thresh_us = strtoull(optarg, NULL, 10); break;
             case 'c': thresh_cpu = strtod(optarg, NULL); break;
             case 'i': interval = atoi(optarg); break;
             case 'p': target_pids[0] = atoi(optarg); break;
-            case 'L': enable_fg_log = 1; enable_cpu_log = 1; enable_mem_log = 1; enable_bpu_log = 1; break;
+            case 'L': enable_fg_log = 1; enable_cpu_log = 1; enable_mem_log = 1; enable_bpu_log = 1; enable_cpu_bpu_log = 1; break;
             case 'F': enable_fg_log = 1; break;
             case 'C': enable_cpu_log = 1; break;
             case 'M': enable_mem_log = 1; break;
             case 'B': enable_bpu_log = 1; break;
+            case 'X': enable_cpu_bpu_log = 1; break;
             default:
-                fprintf(stderr, "Usage: %s [-d asw_dir] [-t thresh_us] [-c thresh_cpu] [-i interval] [-p target_pid] [-F] [-C] [-M] [-B] [-L]\n", argv[0]);
+                fprintf(stderr, "Usage: %s [-d asw_dir] [-t thresh_us] [-c thresh_cpu] [-i interval] [-p target_pid] [-F] [-C] [-M] [-B] [-X] [-L]\n", argv[0]);
                 return 1;
         }
     }
@@ -198,6 +293,35 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
     } else {
         bpu_enabled = 1;
     }
+    if (enable_cpu_bpu_log && bpu_enabled) {
+        cpu_bpu_correlator = calloc(1, sizeof(*cpu_bpu_correlator));
+        if (!cpu_bpu_correlator) {
+            fprintf(stderr, "[cpu_bpu] failed to allocate correlator; linkage disabled\n");
+        } else {
+            cpu_bpu_correlator_init(cpu_bpu_correlator,
+                                    handle_cpu_bpu_timeline, NULL);
+            bpu_context.correlator = cpu_bpu_correlator;
+            bpu_context.linkage_enabled = 1;
+            ret = cpu_bpu_trace_collector_init(
+                &cpu_bpu_collector, "cpu_bpu.bpf.o",
+                handle_cpu_sched_event, &bpu_context);
+            if (ret < 0) {
+                fprintf(stderr,
+                        "[cpu_bpu] scheduler initialization failed: %s; "
+                        "linkage disabled\n",
+                        strerror(-ret));
+                bpu_context.linkage_enabled = 0;
+                bpu_context.correlator = NULL;
+                free(cpu_bpu_correlator);
+                cpu_bpu_correlator = NULL;
+            } else {
+                cpu_bpu_enabled = 1;
+            }
+        }
+    } else if (enable_cpu_bpu_log) {
+        fprintf(stderr,
+                "[cpu_bpu] BPU collector unavailable; linkage disabled\n");
+    }
     if (target_pids[0] > 0) {
         pids_count = 1;
         ret = cpu_collector_set_filter_pids(&collector, target_pids, 1);
@@ -207,6 +331,9 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
         mem_trace_collector_add_pid_recursive(&mem_collector, target_pids[0]);
         if (bpu_enabled)
             bpu_trace_collector_add_pid_recursive(&bpu_collector, target_pids[0]);
+        if (cpu_bpu_enabled)
+            cpu_bpu_trace_collector_add_pid_recursive(
+                &cpu_bpu_collector, target_pids[0]);
         printf("[INFO] monitoring specific PID: %d (with all its threads)\n", target_pids[0]);
     } else {
         pids_count = scan_asw_pids(asw_dir, target_pids, MAX_PIDS);
@@ -217,12 +344,21 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
             mem_trace_collector_add_pid_recursive(&mem_collector, target_pids[i]);
             if (bpu_enabled)
                 bpu_trace_collector_add_pid_recursive(&bpu_collector, target_pids[i]);
+            if (cpu_bpu_enabled)
+                cpu_bpu_trace_collector_add_pid_recursive(
+                    &cpu_bpu_collector, target_pids[i]);
         printf("[INFO] monitoring scanned %d PIDs from %s\n", pids_count, asw_dir);
     }
     }
     if (ret < 0) {
         fprintf(stderr, "failed to configure initial PID filter: %s\n",
                 strerror(-ret));
+        if (cpu_bpu_enabled) {
+            cpu_bpu_trace_collector_destroy(&cpu_bpu_collector);
+            bpu_context.linkage_enabled = 0;
+            bpu_context.correlator = NULL;
+            free(cpu_bpu_correlator);
+        }
         if (bpu_enabled)
             bpu_trace_collector_destroy(&bpu_collector);
         mem_trace_collector_destroy(&mem_collector);
@@ -264,6 +400,8 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
 
         /* B. 轮询消费阶段二 RingBuffer (100ms 超时) */
         mem_trace_collector_poll(&mem_collector, 100);
+        if (cpu_bpu_enabled)
+            cpu_bpu_trace_collector_poll(&cpu_bpu_collector, 0);
         if (bpu_enabled)
             bpu_trace_collector_poll(&bpu_collector, 0);
 
@@ -278,6 +416,17 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
                                                pids_count);
                 bpu_trace_collector_dump_sysfs(&bpu_collector, sample_ts_ns);
                 bpu_trace_collector_dump_quality(&bpu_collector);
+            }
+            if (cpu_bpu_enabled) {
+                __u64 flush_ts_ns = get_monotonic_ns();
+
+                cpu_bpu_correlator_flush(cpu_bpu_correlator,
+                                         flush_ts_ns, 0);
+                dump_cpu_bpu_quality(&cpu_bpu_collector,
+                                     cpu_bpu_correlator);
+                cpu_bpu_window_id++;
+                cpu_bpu_correlator_set_window_id(
+                    cpu_bpu_correlator, cpu_bpu_window_id);
             }
             for (int i = 0; i < pids_count; i++) {
                 __u32 pid = target_pids[i];
@@ -319,6 +468,19 @@ while ((opt = getopt(argc, argv, "d:t:c:i:p:LFCLMB")) != -1) {
         }
     }
     g_mem_collector = NULL;
+    if (cpu_bpu_enabled) {
+        cpu_bpu_trace_collector_poll(&cpu_bpu_collector, 0);
+        if (bpu_enabled)
+            bpu_trace_collector_poll(&bpu_collector, 0);
+        cpu_bpu_correlator_flush(cpu_bpu_correlator,
+                                 get_monotonic_ns(), 1);
+        dump_cpu_bpu_quality(&cpu_bpu_collector,
+                             cpu_bpu_correlator);
+        cpu_bpu_trace_collector_destroy(&cpu_bpu_collector);
+        bpu_context.linkage_enabled = 0;
+        bpu_context.correlator = NULL;
+        free(cpu_bpu_correlator);
+    }
     if (bpu_enabled)
         bpu_trace_collector_destroy(&bpu_collector);
     mem_trace_collector_destroy(&mem_collector);
